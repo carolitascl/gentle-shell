@@ -187,6 +187,10 @@ test("fullscreen retains every semantic block and hides Stop for unowned active 
 	store.restore(task("a"), thread);
 	view.render(60);
 	view.handleInput("F");
+	// The overlay opens collapsed; both toggles reveal the retained blocks the
+	// wheel-through below asserts on.
+	view.handleInput("\x14");
+	view.handleInput("\x0f");
 	for (let i = 0; i < 12; i++) view.handleInput("\x1b[5~");
 	const seen = new Set<string>();
 	for (let i = 0; i < 50; i++) {
@@ -834,3 +838,74 @@ test("AgentsView scrollbar press grabs the track, drag keeps moving under captur
 	assert.equal(view.handleMouse(mouse(50, 5, 80, 8, "drag")), undefined, "a drag after release is no longer handled");
 	view.dispose();
 });
+test("ctrl+t reveals and re-hides thinking blocks, leaving one Thinking... row while hidden", () => {
+	const { store, view } = harness(16);
+	store.restore(task("a"), { ...emptyThread(), items: [
+		{ kind: "thinking" as const, text: "secret reasoning" },
+		{ kind: "text" as const, text: "visible answer\n" },
+		{ kind: "note" as const, text: "kept note" },
+	] });
+	const initialLines = view.render(80).map(stripAnsi);
+	const initial = initialLines.join("\n");
+	assert.doesNotMatch(initial, /secret reasoning/, "the overlay opens with thinking hidden");
+	assert.equal((initial.match(/Thinking\.\.\./g) ?? []).length, 1, "hidden thinking keeps exactly one label row");
+	assert.match(initialLines[2] ?? "", /Thinking\.\./, "the label row sits at the transcript margin like every frameless row");
+	assert.match(initial, /visible answer/, "text items stay visible");
+	assert.match(initial, /kept note/, "note items stay visible");
+	assert.match(initial, /Subagent explore/, "the task list row is untouched");
+	view.handleInput("\x14");
+	const shown = stripAnsi(view.render(80).join("\n"));
+	assert.match(shown, /secret reasoning/, "ctrl+t reveals the thinking block");
+	assert.doesNotMatch(shown, /Thinking\.\./, "the label row is gone once the reasoning itself shows");
+	view.handleInput("\x14");
+	const hidden = stripAnsi(view.render(80).join("\n"));
+	assert.doesNotMatch(hidden, /secret reasoning/, "ctrl+t hides the thinking block again");
+	assert.match(hidden, /Thinking\.\./, "the single label row returns");
+	assert.equal(view.selectedTask()?.id, "a", "the toggle never changes the selection");
+	view.dispose();
+});
+
+test("ctrl+o expands the tool output body from its preview and collapses it back", () => {
+	const { store, view } = harness(16);
+	store.restore(task("a"), { ...emptyThread(), items: [
+		{ kind: "tool" as const, callId: "call", name: "bash", args: {}, output: Array.from({ length: 8 }, (_, index) => `secret stdout ${index}`).join("\n"), running: false, isError: false },
+	] });
+	const text = () => stripAnsi(view.render(80).join("\n"));
+	const initial = text();
+	assert.doesNotMatch(initial, /secret stdout 0/, "the overlay opens with the early output rows folded behind the preview");
+	assert.match(initial, /secret stdout 7/, "the preview keeps the output tail, so the body is never lost");
+	assert.match(initial, /ctrl\+o to expand/, "a collapsed tool card says how to restore its output");
+	assert.match(initial, /\$ bash/, "the tool card head stays visible");
+	view.handleInput("\x0f");
+	const expanded = text();
+	assert.match(expanded, /secret stdout 0/, "ctrl+o expands the full output under its tool card");
+	assert.match(expanded, /ctrl\+o to collapse/, "an expanded tool card says how to fold its output");
+	view.handleInput("\x0f");
+	const collapsed = text();
+	assert.doesNotMatch(collapsed, /secret stdout 0/, "the early output rows fold away again");
+	assert.match(collapsed, /secret stdout 7/, "the preview tail returns");
+	assert.match(collapsed, /ctrl\+o to expand/);
+	view.dispose();
+});
+
+test("AgentsView footer hints no longer advertise the ctrl+o tools toggle", () => {
+	const { store, view } = harness(8);
+	store.add(task("active"));
+		const footer = stripAnsi(view.render(220).find((line) => stripAnsi(line).includes("ctrl+t thinking")) ?? "");
+	assert.ok(footer.length > 0, "the footer with the thinking hint is rendered");
+	assert.equal(footer.includes("ctrl+o tools"), false, "the tool-output toggle leaves the footer hints");
+	assert.equal(footer.includes("ctrl+t thinking"), true, "the thinking hint stays");
+});
+
+test("AgentsView footer hints place ctrl+home top and ctrl+end bottom right after ctrl+t thinking", () => {
+	const { store, view } = harness(8);
+	store.add(task("active"));
+		const footer = stripAnsi(view.render(220).find((line) => stripAnsi(line).includes("ctrl+t thinking")) ?? "");
+	const thinking = footer.indexOf("ctrl+t thinking");
+	const top = footer.indexOf("ctrl+home top");
+	const bottom = footer.indexOf("ctrl+end bottom");
+	assert.ok(thinking >= 0, "the thinking hint is rendered");
+	assert.ok(top > thinking, "ctrl+home top follows the thinking hint");
+	assert.ok(bottom > top, "ctrl+end bottom follows ctrl+home top");
+});
+

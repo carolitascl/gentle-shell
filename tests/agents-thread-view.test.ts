@@ -328,3 +328,51 @@ test("a titled call budgets its heading room exactly like cardTopRows, keeping o
 	}
 	assert.deepEqual(mismatches, [], "the overlay and cardTopRows give a title the same room and hint");
 });
+test("hidden thinking renders exactly one Thinking... label row at the transcript margin", () => {
+	setCardStyle("neon");
+	const hidden = renderThreadItem({ kind: "thinking", text: "deep thoughts" }, plainTheme, 40, { showThinking: false }).map(stripAnsi);
+	assert.deepEqual(hidden, [" Thinking...".padEnd(40)], "hidden thinking keeps one frameless label row, padded to the width");
+	const styled = { fg: (color: string, text: string) => `[${color}]${text}`, italic: (text: string) => `*${text}*` };
+	const italic = renderThreadItem({ kind: "thinking", text: "deep" }, styled, 40, { showThinking: false });
+	assert.equal(italic.length, 1);
+	assert.equal(italic[0].includes("*[thinkingText]Thinking...*"), true, "the label is painted in the thinkingText role and italicized when the theme has the style");
+	const shown = renderThreadItem({ kind: "thinking", text: "deep thoughts" }, plainTheme, 40, { showThinking: true }).map(stripAnsi);
+	assert.equal(shown.some((row) => /deep/.test(row)), true, "shown thinking renders its own rows");
+	assert.equal(shown.some((row) => row.includes("Thinking...")), false, "shown thinking drops the collapsed label");
+});
+
+test("renderThreadItem honors expandedTools per card over the global tool state", () => {
+	setCardStyle("neon");
+	const output = Array.from({ length: 6 }, (_, index) => `out ${index}`).join("\n");
+	const first = { kind: "tool" as const, callId: "one", name: "bash", args: { command: "echo a" }, output, running: false, isError: false };
+	const second = { kind: "tool" as const, callId: "two", name: "bash", args: { command: "echo b" }, output, running: false, isError: false };
+	const overrides = new Map<string, boolean>([["one", true]]);
+	const one = renderThreadItem(first, plainTheme, 40, { expandedTools: overrides }).map(stripAnsi);
+	assert.match(one[0], /ctrl\+o to collapse/, "a mapped card expands");
+	assert.equal(one.some((row) => row.includes("out 0")), true, "the mapped card shows its early output");
+	const two = renderThreadItem(second, plainTheme, 40, { expandedTools: overrides }).map(stripAnsi);
+	assert.match(two[0], /ctrl\+o to expand/, "an unmapped card keeps the global collapsed state");
+	assert.equal(two.some((row) => row.includes("out 0")), false, "the unmapped card folds its early output");
+	assert.equal(two.some((row) => row.includes("out 5")), true, "the unmapped card keeps its preview tail");
+	const collapsed = renderThreadItem(first, plainTheme, 40, { showToolOutput: true, expandedTools: new Map<string, boolean>([["one", false]]) }).map(stripAnsi);
+	assert.match(collapsed[0], /ctrl\+o to expand/, "an explicit false override beats the global expanded state");
+	assert.equal(collapsed.some((row) => row.includes("out 0")), false);
+});
+
+test("renderThreadItem expands every retained output line across terminal widths", () => {
+	setCardStyle("neon");
+	const output = Array.from({ length: 11 }, (_, index) => `output line ${index}`).join("\n");
+	for (const width of [20, 30, 40, 60, 80, 120]) {
+		const lines = renderThreadItem({ kind: "tool", callId: "c", name: "bash", args: { command: "echo hi" }, output, running: false, isError: false }, plainTheme, width, { showToolOutput: true }).map(stripAnsi);
+		for (let index = 0; index < 11; index += 1) {
+			assert.equal(lines.some((line) => line.includes(`output line ${index}`)), true, `output line ${index} remains visible at width ${width}`);
+		}
+		// The collapse hint only rides the rule when it fits, exactly as the
+		// main transcript's keyHint reservation behaves on a narrow frame.
+		if (width >= 40) assert.equal(lines.some((line) => line.includes("ctrl+o to collapse")), true, `an expanded card offers the collapse hint at width ${width}`);
+	}
+	const thinking = renderThreadItem({ kind: "thinking", text: "one\n\ntwo\n  more" }, plainTheme, 40, { showThinking: true }).map(stripAnsi);
+	assert.equal(thinking.some((line) => /one/.test(line)), true);
+	assert.equal(thinking.some((line) => /two/.test(line)), true);
+});
+

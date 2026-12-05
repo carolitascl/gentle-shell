@@ -1,7 +1,7 @@
 import { Key, matchesKey, truncateToWidth, visibleWidth, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { measureAgentsViewLayout, type AgentsViewLayout } from "./agents-view-layout.ts";
 import { HOVER_ROLE, paintHoverable } from "./shell-hover.ts";
-import { emptyThread, isFinished, TASK_STATUS, type TaskRecord, type TaskStore, type TaskThread, type ThreadItem } from "./agents-protocol.ts";
+import { emptyThread, isFinished, TASK_STATUS, THREAD_ITEM, type TaskRecord, type TaskStore, type TaskThread, type ThreadItem } from "./agents-protocol.ts";
 import { renderThreadItem, type AgentsThreadTheme } from "./agents-thread-view.ts";
 import { formatElapsed } from "./agents-widget.ts";
 import { createNativePointerScope, type NativePointerRegion } from "./native-pointer-region.ts";
@@ -87,6 +87,11 @@ const SCOPE_BUTTON = "[Scope]";
 const SCROLLBAR_MIN_WIDTH = 14;
 const SCROLLBAR_TRACK = "┃";
 const SCROLLBAR_THUMB = "█";
+// Startup visibility defaults, per the user's decision: the overlay opens with
+// thinking hidden (one label row per reasoning block) and tool output collapsed
+// to its preview. These live in code, with no customize entry.
+const DEFAULT_SHOW_THINKING = false;
+const DEFAULT_EXPAND_TOOL_OUTPUT = false;
 const KEYS = [
 	["j/k", "task"],
 	["ctrl+j/k", "scroll"],
@@ -94,6 +99,7 @@ const KEYS = [
 	["o", "open session"],
 	["esc", "back"],
 	["q", "close"],
+	["ctrl+t", "thinking"],
 	["ctrl+home", "top"],
 	["ctrl+end", "bottom"],
 ] as const;
@@ -203,7 +209,19 @@ export class AgentsView {
 	private subscribedTaskId: string | undefined;
 	private readonly unsubscribeSummary: () => void;
 	private cache = new WeakMap<ThreadItem, string[]>();
-	private cacheWidth = -1;
+	private cacheKey = "";
+	private showThinking = DEFAULT_SHOW_THINKING;
+	private showToolOutput = DEFAULT_EXPAND_TOOL_OUTPUT;
+	// Per-tool expansions (callId to that card's state) that outrank the global
+	// showToolOutput until ctrl+o resets them; the version counter feeds the
+	// render cache key so a toggled card never keeps stale rows.
+	private readonly toolOverrides = new Map<string, boolean>();
+	private toolOverridesVersion = 0;
+	// Per-thinking-block visibility (`thinking:<index>` to that block's state)
+	// that outranks the global showThinking until ctrl+t resets it; its version
+	// counter feeds the render cache key the same way.
+	private readonly thinkingOverrides = new Map<string, boolean>();
+	private thinkingOverridesVersion = 0;
 
 	private lastThreadLines = 0;
 	private scrollbarDrag: number | undefined;
@@ -352,6 +370,8 @@ export class AgentsView {
 		if (this.closed) return;
 		if (data === "q") return this.close();
 		if (matchesKey(data, Key.escape)) return this.back();
+		if (matchesKey(data, Key.ctrl("t"))) return this.toggleThinking();
+		if (matchesKey(data, Key.ctrl("o"))) return this.toggleToolOutput();
 		if (matchesKey(data, Key.ctrl("home")) || matchesKey(data, Key.home)) return this.scrollToStart();
 		if (matchesKey(data, Key.ctrl("end")) || matchesKey(data, Key.end)) return this.scrollToEnd();
 		if (data === "F" && !this.isNarrow()) {
@@ -763,16 +783,24 @@ export class AgentsView {
 	}
 
 	private threadLines(thread: TaskThread, width: number): string[] {
-		if (this.cacheWidth !== width) {
+		// The visibility toggles and any per-card or per-block override change
+		// what an item renders to, so they belong to the cache key along with
+		// the width.
+		const key = `${width}|${this.showThinking ? "" : "-t"}|${this.showToolOutput ? "" : "-o"}|${this.toolOverridesVersion}|${this.thinkingOverridesVersion}`;
+		if (this.cacheKey !== key) {
 			this.cache = new WeakMap();
-			this.cacheWidth = width;
+			this.cacheKey = key;
 		}
+		const options = { showThinking: this.showThinking, showThinkingItems: this.thinkingOverrides, showToolOutput: this.showToolOutput, expandedTools: this.toolOverrides };
 		const lines: string[] = [];
 		if (thread.dropped > 0) lines.push(this.deps.theme.fg(ROLE.META, `… ${thread.dropped} earlier items not kept`));
-		for (const item of thread.items) {
+		for (const [index, item] of thread.items.entries()) {
 			let rendered = this.cache.get(item);
 			if (!rendered) {
-				rendered = renderThreadItem(item, this.deps.theme, width);
+				// A thinking block resolves its own override through its
+				// `thinking:\` key; every other item shares the options.
+				const itemOptions = item.kind === THREAD_ITEM.THINKING ? { ...options, thinkingKey: `thinking:${index}` } : options;
+				rendered = renderThreadItem(item, this.deps.theme, width, itemOptions);
 				this.cache.set(item, rendered);
 			}
 			lines.push(...rendered);
@@ -831,6 +859,25 @@ export class AgentsView {
 		this.follow = false;
 		// Clamp the current visible position before moving, including after resize.
 		this.scroll = Math.max(0, Math.min(maxScroll, Math.min(this.scroll, maxScroll) + delta));
+		this.deps.requestRender();
+	}
+
+	private toggleThinking(): void {
+		this.showThinking = !this.showThinking;
+		// The global flip reclaims every block, mirroring how pi's
+		// setHideThinkingBlock clears its per-run overrides and how ctrl+o
+		// resets the card overrides below.
+		this.thinkingOverrides.clear();
+		this.thinkingOverridesVersion += 1;
+		this.deps.requestRender();
+	}
+
+	private toggleToolOutput(): void {
+		this.showToolOutput = !this.showToolOutput;
+		// The global flip reclaims every card: no individual override survives,
+		// so each card follows the new global state.
+		this.toolOverrides.clear();
+		this.toolOverridesVersion += 1;
 		this.deps.requestRender();
 	}
 

@@ -18,6 +18,17 @@ export interface AgentsThreadTheme extends CardTheme {
 	italic?(text: string): string;
 }
 
+/** Which parts of the transcript the reader currently wants to see. `showToolOutput: true` expands every tool body to its full output; `expandedTools` maps a single tool card's callId to that card's state, outranking the global flag. `showThinkingItems` maps one thinking block's `thinking:<index>` key to its visibility, outranking `showThinking` for that block alone. */
+export interface ThreadRenderOptions {
+	showThinking?: boolean;
+	/** Per-thinking-block visibility overrides, keyed `thinking:<index>`. */
+	showThinkingItems?: ReadonlyMap<string, boolean>;
+	/** The `thinking:<index>` key of the thinking item currently being rendered. */
+	thinkingKey?: string;
+	showToolOutput?: boolean;
+	expandedTools?: ReadonlyMap<string, boolean>;
+}
+
 interface DefaultTextStyleLike {
 	color?: (text: string) => string;
 	italic?: boolean;
@@ -87,6 +98,9 @@ const PREVIEW_LINE_LIMIT = 3;
 // The tools whose cards draw the command alone while the Card content
 // preference is minimal — the same set the main transcript's quiet tools use.
 const COMMAND_ONLY_TOOLS: ReadonlySet<string> = new Set(["read", "bash", "grep", "find", "ls", "edit", "write"]);
+// The one row a hidden thinking block keeps, mirroring the main transcript's
+// collapsed-thinking label (pi assistant-message.js).
+const HIDDEN_THINKING_LABEL = "Thinking...";
 const COLLAPSE_HINT = "ctrl+o to collapse";
 const EXPAND_HINT = "ctrl+o to expand";
 // Pi's generic tool row (render-utils.js): the collapsed args summary clips
@@ -238,22 +252,33 @@ function renderTool(item: ToolItem, theme: AgentsThreadTheme, width: number, exp
 }
 
 /** Render already-sanitized, bounded protocol items in the main transcript's shapes. */
-export function renderThreadItem(item: ThreadItem, theme: AgentsThreadTheme, width: number): string[] {
+export function renderThreadItem(item: ThreadItem, theme: AgentsThreadTheme, width: number, options: ThreadRenderOptions = {}): string[] {
 	if (width <= 0) return [];
 	switch (item.kind) {
 		case THREAD_ITEM.TEXT:
 			return markdownBlock(item.text, theme, width);
-		case THREAD_ITEM.THINKING:
+		case THREAD_ITEM.THINKING: {
+			// A block's own override outranks the global state, exactly like
+			// pi's per-run thinkingVisibilityOverrides over hideThinkingBlock.
+			const override = options.thinkingKey === undefined ? undefined : options.showThinkingItems?.get(options.thinkingKey);
+			const shown = override ?? options.showThinking !== false;
+			if (!shown) {
+				// Hidden thinking keeps exactly one label row, the main
+				// transcript's collapsed-thinking recipe: the label in the
+				// thinkingText role, italic only when the theme has the style.
+				const label = theme.fg("thinkingText", HIDDEN_THINKING_LABEL);
+				return [...new Text(theme.italic ? theme.italic(label) : label, 1, 0).render(width)];
+			}
 			return markdownBlock(item.text, theme, width, {
-				color: (text: string) => theme.fg('thinkingText', text),
+				color: (text) => theme.fg("thinkingText", text),
 				italic: true,
 			});
+		}
 		case THREAD_ITEM.NOTE:
-			return plainBlock(item.text, theme, 'muted', width);
+			return plainBlock(item.text, theme, "muted", width);
 		case THREAD_ITEM.TOOL:
-			return renderTool(item, theme, width, false);
+			return renderTool(item, theme, width, options.expandedTools?.get(item.callId) ?? options.showToolOutput === true);
 		default:
 			return [];
 	}
 }
-
